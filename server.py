@@ -1,9 +1,13 @@
 import socket
 
+from cache import LRUCache
+
 HOST = "127.0.0.1"
 PORT = 8080
 ORIGIN_HOST = "127.0.0.1"
 ORIGIN_PORT = 9000
+
+cache = LRUCache(capacity=128)
 
 
 def parse_request(request_text):
@@ -28,6 +32,13 @@ def bad_gateway():
     ).encode("utf-8")
 
 
+def add_cache_header(response, result):
+    head, separator, body = response.partition(b"\r\n\r\n")
+    if not separator:
+        return response
+    return head + f"\r\nX-Relay-Cache: {result}".encode("utf-8") + separator + body
+
+
 def forward_to_origin(request_bytes):
     with socket.create_connection((ORIGIN_HOST, ORIGIN_PORT), timeout=5) as origin:
         origin.sendall(request_bytes)
@@ -38,6 +49,30 @@ def forward_to_origin(request_bytes):
                 break
             chunks.append(chunk)
         return b"".join(chunks)
+
+
+def handle(request):
+    method, path = parse_request(request.decode("utf-8", errors="replace"))
+
+    if method == "GET" and path is not None:
+        cached = cache.get(path)
+        if cached is not None:
+            print(f"GET {path} -> CACHE HIT {cache.stats()}", flush=True)
+            return add_cache_header(cached, "HIT")
+
+    try:
+        response = forward_to_origin(request)
+    except OSError:
+        print(f"{method} {path} -> 502 Bad Gateway (origin unreachable)", flush=True)
+        return bad_gateway()
+
+    if method == "GET" and path is not None and response.startswith(b"HTTP/1.1 200"):
+        cache.put(path, response)
+        print(f"GET {path} -> CACHE MISS, stored {cache.stats()}", flush=True)
+        return add_cache_header(response, "MISS")
+
+    print(f"{method} {path} -> forwarded, not cached", flush=True)
+    return response
 
 
 def main():
@@ -60,14 +95,7 @@ def main():
                 request = client.recv(4096)
                 if not request:
                     continue
-                method, path = parse_request(request.decode("utf-8", errors="replace"))
-                try:
-                    response = forward_to_origin(request)
-                    print(f"{method} {path} -> forwarded to origin", flush=True)
-                except OSError:
-                    response = bad_gateway()
-                    print(f"{method} {path} -> 502 Bad Gateway (origin unreachable)", flush=True)
-                client.sendall(response)
+                client.sendall(handle(request))
     except KeyboardInterrupt:
         print("\nStopping Relay proxy.", flush=True)
     finally:
