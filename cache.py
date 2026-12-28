@@ -1,25 +1,33 @@
+import time
+
+
 class Node:
     """One entry in the doubly linked list."""
 
-    def __init__(self, key=None, value=None):
+    def __init__(self, key=None, value=None, expires_at=None):
         self.key = key
         self.value = value
+        self.expires_at = expires_at
         self.prev = None
         self.next = None
 
 
 class LRUCache:
-    """Least-Recently-Used cache built from scratch.
+    """Least-Recently-Used cache with TTL expiry, built from scratch.
 
     A hash map gives O(1) lookup by key.
     A doubly linked list keeps entries ordered by recent use:
     most recent near the head, least recent near the tail.
+    Each entry also has an expiry time. After that time, get()
+    treats the entry as missing and removes it, so Relay never
+    serves a stale page forever.
     """
 
-    def __init__(self, capacity):
+    def __init__(self, capacity, default_ttl=None):
         if capacity <= 0:
             raise ValueError("capacity must be positive")
         self.capacity = capacity
+        self.default_ttl = default_ttl
         self.map = {}
         self.head = Node()  # dummy head, most-recent side
         self.tail = Node()  # dummy tail, least-recent side
@@ -28,6 +36,7 @@ class LRUCache:
         self.hits = 0
         self.misses = 0
         self.evictions = 0
+        self.expirations = 0
 
     def _remove(self, node):
         node.prev.next = node.next
@@ -39,9 +48,18 @@ class LRUCache:
         self.head.next.prev = node
         self.head.next = node
 
+    def _is_expired(self, node):
+        return node.expires_at is not None and time.monotonic() >= node.expires_at
+
     def get(self, key):
         node = self.map.get(key)
         if node is None:
+            self.misses += 1
+            return None
+        if self._is_expired(node):
+            self._remove(node)
+            del self.map[key]
+            self.expirations += 1
             self.misses += 1
             return None
         self.hits += 1
@@ -49,14 +67,19 @@ class LRUCache:
         self._add_to_front(node)
         return node.value
 
-    def put(self, key, value):
+    def put(self, key, value, ttl=None):
+        if ttl is None:
+            ttl = self.default_ttl
+        expires_at = None if ttl is None else time.monotonic() + ttl
+
         node = self.map.get(key)
         if node is not None:
             node.value = value
+            node.expires_at = expires_at
             self._remove(node)
             self._add_to_front(node)
             return
-        node = Node(key, value)
+        node = Node(key, value, expires_at)
         self.map[key] = node
         self._add_to_front(node)
         if len(self.map) > self.capacity:
@@ -74,5 +97,6 @@ class LRUCache:
             "hits": self.hits,
             "misses": self.misses,
             "evictions": self.evictions,
+            "expirations": self.expirations,
             "hit_ratio": round(hit_ratio, 3),
         }

@@ -7,7 +7,8 @@ PORT = 8080
 ORIGIN_HOST = "127.0.0.1"
 ORIGIN_PORT = 9000
 
-cache = LRUCache(capacity=128)
+CACHE_TTL_SECONDS = 10
+cache = LRUCache(capacity=128, default_ttl=CACHE_TTL_SECONDS)
 
 
 def parse_request(request_text):
@@ -83,6 +84,7 @@ def main():
     server.settimeout(1.0)
     print(f"Relay proxy listening on http://{HOST}:{PORT}", flush=True)
     print(f"Forwarding to origin at http://{ORIGIN_HOST}:{ORIGIN_PORT}", flush=True)
+    print(f"Cache TTL: {CACHE_TTL_SECONDS} seconds", flush=True)
     print("Press Ctrl+C to stop.", flush=True)
 
     try:
