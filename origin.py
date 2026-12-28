@@ -35,7 +35,10 @@ def handle_client(client):
     with client:
         request = client.recv(4096)
         path = parse_path(request.decode("utf-8", errors="replace"))
-        if path == "/favicon.ico":
+        if path == "/health":
+            status = "200 OK"
+            body = "ok"
+        elif path == "/favicon.ico":
             status = "404 Not Found"
             body = "<h1>404 Not Found</h1>"
         elif path == "/slow":
