@@ -1,4 +1,5 @@
 import socket
+import threading
 
 from cache import LRUCache
 
@@ -17,6 +18,7 @@ cache = LRUCache(capacity=128, default_ttl=CACHE_TTL_SECONDS)
 
 # Round-robin pointer: which origin gets the next request.
 next_origin_index = 0
+origin_index_lock = threading.Lock()
 
 
 def parse_request(request_text):
@@ -49,7 +51,7 @@ def add_header(response, name, value):
 
 
 def try_origin(origin, request_bytes):
-    with socket.create_connection(origin, timeout=2) as conn:
+    with socket.create_connection(origin, timeout=5) as conn:
         conn.sendall(request_bytes)
         chunks = []
         while True:
@@ -69,8 +71,11 @@ def forward_to_origin(request_bytes):
     Returns (response_bytes, origin_port) or (None, None).
     """
     global next_origin_index
-    start = next_origin_index
-    next_origin_index = (next_origin_index + 1) % len(ORIGINS)
+    # Lock while reading/updating the shared counter, so two
+    # threads cannot both grab the same "next" origin.
+    with origin_index_lock:
+        start = next_origin_index
+        next_origin_index = (next_origin_index + 1) % len(ORIGINS)
 
     for offset in range(len(ORIGINS)):
         origin = ORIGINS[(start + offset) % len(ORIGINS)]
@@ -108,11 +113,19 @@ def handle(request):
     return response
 
 
+def handle_client(client):
+    with client:
+        request = client.recv(4096)
+        if not request:
+            return
+        client.sendall(handle(request))
+
+
 def main():
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind((HOST, PORT))
-    server.listen(5)
+    server.listen(128)
     server.settimeout(1.0)
     print(f"Relay proxy listening on http://{HOST}:{PORT}", flush=True)
     print(f"Origins: {[port for _, port in ORIGINS]} (round-robin + failover)", flush=True)
@@ -125,11 +138,10 @@ def main():
                 client, address = server.accept()
             except socket.timeout:
                 continue
-            with client:
-                request = client.recv(4096)
-                if not request:
-                    continue
-                client.sendall(handle(request))
+            # Each user gets their own thread, so one slow
+            # request no longer blocks everyone behind it.
+            thread = threading.Thread(target=handle_client, args=(client,), daemon=True)
+            thread.start()
     except KeyboardInterrupt:
         print("\nStopping Relay proxy.", flush=True)
     finally:

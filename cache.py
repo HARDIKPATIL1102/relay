@@ -1,3 +1,4 @@
+import threading
 import time
 
 
@@ -37,6 +38,10 @@ class LRUCache:
         self.misses = 0
         self.evictions = 0
         self.expirations = 0
+        # One lock guards the whole cache: many Relay threads
+        # will call get()/put() at the same time, and without
+        # this they could corrupt the linked list mid-update.
+        self._lock = threading.Lock()
 
     def _remove(self, node):
         node.prev.next = node.next
@@ -52,6 +57,10 @@ class LRUCache:
         return node.expires_at is not None and time.monotonic() >= node.expires_at
 
     def get(self, key):
+        with self._lock:
+            return self._get_locked(key)
+
+    def _get_locked(self, key):
         node = self.map.get(key)
         if node is None:
             self.misses += 1
@@ -68,6 +77,10 @@ class LRUCache:
         return node.value
 
     def put(self, key, value, ttl=None):
+        with self._lock:
+            self._put_locked(key, value, ttl)
+
+    def _put_locked(self, key, value, ttl=None):
         if ttl is None:
             ttl = self.default_ttl
         expires_at = None if ttl is None else time.monotonic() + ttl
@@ -89,6 +102,10 @@ class LRUCache:
             self.evictions += 1
 
     def stats(self):
+        with self._lock:
+            return self._stats_locked()
+
+    def _stats_locked(self):
         total = self.hits + self.misses
         hit_ratio = (self.hits / total) if total else 0.0
         return {
