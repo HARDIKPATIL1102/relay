@@ -1,3 +1,5 @@
+import time
+
 from cache import LRUCache
 
 cache = LRUCache(capacity=3)
@@ -16,5 +18,12 @@ print("GET /nope   ->", cache.get("/nope"))    # MISS
 cache.put("/pricing", "pricing page")
 print("GET /contact ->", cache.get("/contact"))  # MISS, it was evicted
 print("GET /pricing ->", cache.get("/pricing"))  # HIT
+print("LRU stats:", cache.stats())
+
+# TTL test: this entry lives for only 0.3 seconds.
+cache.put("/flash-sale", "sale page", ttl=0.3)
+print("GET /flash-sale (fresh)   ->", cache.get("/flash-sale"))  # HIT
+time.sleep(0.4)
+print("GET /flash-sale (expired) ->", cache.get("/flash-sale"))  # MISS, expired
 print("Final stats:", cache.stats())
 print("All cache checks passed.")
