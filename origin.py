@@ -1,12 +1,11 @@
 import socket
+import sys
 
 HOST = "127.0.0.1"
-PORT = 9000
-
-PAGES = {
-    "/": "<h1>Hello from the Origin</h1><p>You reached me through Relay.</p>",
-    "/about": "<h1>About page from the Origin</h1><p>Relay forwarded this request.</p>",
-}
+# Port comes from the command line: py origin.py 9001
+# No argument means the old default, 9000.
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 9000
+NAME = f"Origin-{PORT}"
 
 
 def parse_path(request_text):
@@ -36,7 +35,7 @@ def main():
     server.bind((HOST, PORT))
     server.listen(5)
     server.settimeout(1.0)
-    print(f"Origin server listening on http://{HOST}:{PORT}", flush=True)
+    print(f"{NAME} listening on http://{HOST}:{PORT}", flush=True)
     print("Press Ctrl+C to stop.", flush=True)
 
     try:
@@ -48,14 +47,19 @@ def main():
             with client:
                 request = client.recv(4096)
                 path = parse_path(request.decode("utf-8", errors="replace"))
-                if path in PAGES:
-                    status, body = "200 OK", PAGES[path]
+                if path == "/favicon.ico":
+                    status = "404 Not Found"
+                    body = "<h1>404 Not Found</h1>"
                 else:
-                    status, body = "404 Not Found", "<h1>404 Not Found</h1><p>The origin does not know this page.</p>"
-                print(f"Origin received {path} -> {status}", flush=True)
+                    status = "200 OK"
+                    body = (
+                        f"<h1>Hello from {NAME}</h1>"
+                        f"<p>You asked for {path} and reached me through Relay.</p>"
+                    )
+                print(f"{NAME} received {path} -> {status}", flush=True)
                 client.sendall(build_response(status, body).encode("utf-8"))
     except KeyboardInterrupt:
-        print("\nStopping origin server.", flush=True)
+        print(f"\nStopping {NAME}.", flush=True)
     finally:
         server.close()
 
