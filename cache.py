@@ -117,3 +117,13 @@ class LRUCache:
             "expirations": self.expirations,
             "hit_ratio": round(hit_ratio, 3),
         }
+
+    def keys(self):
+        """Cached keys, most recently used first (for the dashboard)."""
+        with self._lock:
+            result = []
+            node = self.head.next
+            while node is not self.tail:
+                result.append(node.key)
+                node = node.next
+            return result

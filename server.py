@@ -1,8 +1,12 @@
+import json
 import socket
 import threading
 import time
+from collections import deque
+from datetime import datetime
 
 from cache import LRUCache
+from dashboard import DASHBOARD_HTML
 
 HOST = "127.0.0.1"
 PORT = 8080
@@ -34,6 +38,60 @@ RATE_LIMIT_CAPACITY = 20
 RATE_LIMIT_REFILL_PER_SECOND = 2
 rate_buckets = {}  # ip -> [tokens, last_refill_time]
 rate_lock = threading.Lock()
+
+# Metrics for the live dashboard.
+START_TIME = time.monotonic()
+metrics_lock = threading.Lock()
+counters = {"total": 0, "rate_limited": 0, "bad_gateway": 0}
+origin_requests = {port: 0 for _, port in ORIGINS}
+recent_requests = deque(maxlen=30)
+
+
+def record_request(path, result, origin_port, started_at):
+    latency_ms = round((time.monotonic() - started_at) * 1000, 1)
+    with metrics_lock:
+        counters["total"] += 1
+        if result == "429":
+            counters["rate_limited"] += 1
+        if result == "502":
+            counters["bad_gateway"] += 1
+        if origin_port is not None:
+            origin_requests[origin_port] += 1
+        recent_requests.appendleft({
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "path": path,
+            "result": result,
+            "origin": origin_port,
+            "latency_ms": latency_ms,
+        })
+
+
+def stats_payload():
+    with health_lock:
+        health = dict(origin_health)
+    with metrics_lock:
+        return {
+            "uptime_seconds": int(time.monotonic() - START_TIME),
+            "cache": cache.stats(),
+            "cache_keys": cache.keys(),
+            "counters": dict(counters),
+            "origins": [
+                {"port": port, "healthy": health[port], "requests": origin_requests[port]}
+                for _, port in ORIGINS
+            ],
+            "recent": list(recent_requests),
+        }
+
+
+def build_response(status, body, content_type):
+    return (
+        f"HTTP/1.1 {status}\r\n"
+        f"Content-Type: {content_type}\r\n"
+        f"Content-Length: {len(body.encode('utf-8'))}\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+        f"{body}"
+    ).encode("utf-8")
 
 
 def allow_request(client_ip):
@@ -154,18 +212,20 @@ def forward_to_origin(request_bytes):
     return None, None
 
 
-def handle(request):
+def handle(request, started_at):
     method, path = parse_request(request.decode("utf-8", errors="replace"))
 
     if method == "GET" and path is not None:
         cached = cache.get(path)
         if cached is not None:
             print(f"GET {path} -> CACHE HIT {cache.stats()}", flush=True)
+            record_request(path, "HIT", None, started_at)
             return add_header(cached, "X-Relay-Cache", "HIT")
 
     response, origin_port = forward_to_origin(request)
     if response is None:
         print(f"{method} {path} -> 502 Bad Gateway (all origins down)", flush=True)
+        record_request(path, "502", None, started_at)
         return bad_gateway()
 
     response = add_header(response, "X-Relay-Origin", str(origin_port))
@@ -173,9 +233,11 @@ def handle(request):
     if method == "GET" and path is not None and response.startswith(b"HTTP/1.1 200"):
         cache.put(path, response)
         print(f"GET {path} -> CACHE MISS via origin {origin_port}, stored {cache.stats()}", flush=True)
+        record_request(path, "MISS", origin_port, started_at)
         return add_header(response, "X-Relay-Cache", "MISS")
 
     print(f"{method} {path} -> forwarded via origin {origin_port}, not cached", flush=True)
+    record_request(path, "FORWARDED", origin_port, started_at)
     return response
 
 
@@ -184,11 +246,24 @@ def handle_client(client, client_ip):
         request = client.recv(4096)
         if not request:
             return
+        started_at = time.monotonic()
+        method, path = parse_request(request.decode("utf-8", errors="replace"))
+
+        # Dashboard routes are served by Relay itself, never
+        # proxied, cached, rate limited or counted as traffic.
+        if path == "/dashboard":
+            client.sendall(build_response("200 OK", DASHBOARD_HTML, "text/html; charset=utf-8"))
+            return
+        if path == "/api/stats":
+            client.sendall(build_response("200 OK", json.dumps(stats_payload()), "application/json"))
+            return
+
         if not allow_request(client_ip):
             print(f"{client_ip} -> 429 Too Many Requests (rate limited)", flush=True)
+            record_request(path, "429", None, started_at)
             client.sendall(too_many_requests())
             return
-        client.sendall(handle(request))
+        client.sendall(handle(request, started_at))
 
 
 def main():
@@ -200,6 +275,7 @@ def main():
     print(f"Relay proxy listening on http://{HOST}:{PORT}", flush=True)
     print(f"Origins: {[port for _, port in ORIGINS]} (round-robin + failover)", flush=True)
     print(f"Cache TTL: {CACHE_TTL_SECONDS} seconds", flush=True)
+    print(f"Dashboard: http://{HOST}:{PORT}/dashboard", flush=True)
     print("Press Ctrl+C to stop.", flush=True)
     threading.Thread(target=health_checker, daemon=True).start()
 
