@@ -1,4 +1,5 @@
 import json
+import os
 import socket
 import threading
 import time
@@ -36,6 +37,7 @@ HEALTH_CHECK_INTERVAL = 2  # seconds
 # Every request spends 1 token; empty bucket -> 429.
 RATE_LIMIT_CAPACITY = 20
 RATE_LIMIT_REFILL_PER_SECOND = 2
+RATE_LIMIT_ENABLED = os.environ.get("RELAY_RATE_LIMIT", "on") != "off"
 rate_buckets = {}  # ip -> [tokens, last_refill_time]
 rate_lock = threading.Lock()
 
@@ -258,7 +260,7 @@ def handle_client(client, client_ip):
             client.sendall(build_response("200 OK", json.dumps(stats_payload()), "application/json"))
             return
 
-        if not allow_request(client_ip):
+        if RATE_LIMIT_ENABLED and not allow_request(client_ip):
             print(f"{client_ip} -> 429 Too Many Requests (rate limited)", flush=True)
             record_request(path, "429", None, started_at)
             client.sendall(too_many_requests())
